@@ -1,0 +1,45 @@
+# Network intent for the home lab.
+#
+# NetBox is the source of truth. `make pull` regenerates this file from NetBox,
+# and the file is committed so every change can be reviewed as a diff and
+# validated in CI without access to the lab.
+#
+# `make seed` loads this file into an empty NetBox (first-time setup).
+
+site: home-lab
+
+vlans:
+  - {vid: 10, name: MGMT}
+  - {vid: 20, name: SERVERS}
+  - {vid: 30, name: LAB}
+  - {vid: 999, name: NATIVE-UNUSED}
+
+devices:
+  - name: core-ex2300
+    model: EX2300-48T
+    manufacturer: Juniper
+    platform: junos
+    role: core
+    interfaces:
+      - {name: ge-0/0/0, mode: access, vlan: 20, description: pve-5090 Proxmox host}
+      - {name: ge-0/0/1, mode: access, vlan: 20, description: pve-3060 Proxmox host}
+      - {name: ge-0/0/47, mode: trunk, vlans: [10, 20, 30], native_vlan: 999, description: uplink to access-2960cx}
+    svis:
+      - {vlan: 10, address: 10.10.10.1/24}
+      - {vlan: 20, address: 10.10.20.1/24}
+      - {vlan: 30, address: 10.10.30.1/24}
+
+  - name: access-2960cx
+    model: WS-C2960CX-8PC-L
+    manufacturer: Cisco
+    platform: ios
+    role: access
+    interfaces:
+      - {name: GigabitEthernet0/1, mode: access, vlan: 30, description: lab client}
+      - {name: GigabitEthernet0/2, mode: access, vlan: 30, description: lab client}
+      - {name: GigabitEthernet0/9, mode: trunk, vlans: [10, 20, 30], native_vlan: 999, description: uplink to core-ex2300}
+    svis:
+      - {vlan: 10, address: 10.10.10.2/24}
+
+links:
+  - [core-ex2300:ge-0/0/47, access-2960cx:GigabitEthernet0/9]
