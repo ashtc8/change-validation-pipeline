@@ -1,0 +1,68 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  gates:
+    name: Batfish gate
+    runs-on: ubuntu-latest
+    services:
+      batfish:
+        image: batfish/batfish:latest
+        ports:
+          - 9996:9996
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Fast checks (intent model, NetBox mapping, gate logic)
+        run: make test
+
+      - name: Wait for Batfish
+        run: python -m cvp wait-batfish --timeout 300
+
+      - name: Current lab intent must pass
+        run: make check INTENT=intent/lab.yml BUILD=build/lab
+
+      - name: Good example change must pass
+        run: make check INTENT=examples/good-change.yml BUILD=build/good-change
+
+      - name: Bad example change must be blocked
+        run: |
+          if make check INTENT=examples/bad-change.yml BUILD=build/bad-change; then
+            echo "::error::The bad change passed the gate"; exit 1
+          fi
+          python -m cvp expect --junit build/bad-change/results/batfish.xml \
+            --fail test_trunks_agree_on_both_ends,test_access_vlans_reach_their_gateway \
+            --pass test_every_config_parses,test_no_unrecognized_lines,test_no_undefined_references,test_ports_match_intent
+
+      - name: Change report for this pull request
+        if: github.event_name == 'pull_request'
+        run: make report BASE=origin/${{ github.base_ref }} BUILD=build/lab
+
+      - name: Example change reports
+        if: always()
+        run: |
+          python -m cvp report --before-intent intent/lab.yml --after-intent examples/good-change.yml \
+            --before-build build/lab --after-build build/good-change
+          python -m cvp report --before-intent intent/lab.yml --after-intent examples/bad-change.yml \
+            --before-build build/lab --after-build build/bad-change
+
+      - name: Keep rendered configs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: builds
+          path: build/
