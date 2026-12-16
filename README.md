@@ -68,6 +68,20 @@ current lab intent and the good change must pass, and the bad change must fail
 for the right reasons. The workflow's summary page shows the change report for
 each example.
 
+The lab intent and the good change pass all 10 checks. This is what Batfish
+reported for the bad change, from the first run on GitHub Actions:
+
+```
+Trunk ends disagree, so traffic will be dropped:
+core-ex2300 ge-0/0/47 <-> access-2960cx GigabitEthernet0/9: VLAN [40] allowed only on the access-2960cx end
+
+Some ports would be cut off from their gateway:
+access-2960cx GigabitEthernet0/3 (VLAN 40) can't reach its gateway on core-ex2300: core-ex2300 ge-0/0/47 doesn't carry VLAN 40
+
+Gateways that won't come up:
+core-ex2300 irb.40 (VLAN 40) is down: no active port carries the VLAN
+```
+
 ## Try it without a lab
 
 You need Python 3.11+ and Docker.
@@ -138,7 +152,7 @@ Version 0.1 handles VLAN provisioning end to end.
 | Part | State |
 | --- | --- |
 | Intent model, rendering, change report, approval | Done, tested in CI |
-| Batfish gate | Done, runs in CI on every push |
+| Batfish gate | Done, runs in CI on every push: 10 checks; the bad example is blocked by 3 |
 | NetBox seed and pull | Done; tested against API-shaped data, first run against my NetBox next |
 | Containerlab twin | Done; first run once the lab VM has Containerlab and cEOS |
 | Hardware deploy | Written, with dry run, hash check and commit confirmed; not yet run on the switches |
