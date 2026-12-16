@@ -1,0 +1,43 @@
+#jinja2: lstrip_blocks: True, trim_blocks: True
+{% set gw = intent | cvp_default_gateway(dev) %}
+!RANCID-CONTENT-TYPE: cisco
+! Rendered from intent by playbooks/render.yml. Managed sections only:
+! VLANs, switchports and SVIs. Do not edit on the device.
+!
+hostname {{ dev.name }}
+!
+{% for vlan in intent | cvp_device_vlans(dev) %}
+vlan {{ vlan.vid }}
+ name {{ vlan.name }}
+!
+{% endfor %}
+{% for iface in dev.interfaces | default([]) | cvp_natural_sort %}
+interface {{ iface.name }}
+ description {{ iface.description | default('') }}
+  {% if iface.mode == 'access' %}
+ switchport mode access
+ switchport access vlan {{ iface.vlan }}
+ spanning-tree portfast
+  {% else %}
+ switchport mode trunk
+    {% if iface.native_vlan is defined %}
+ switchport trunk native vlan {{ iface.native_vlan }}
+    {% endif %}
+ switchport trunk allowed vlan {{ iface | cvp_trunk_members | join(',') }}
+  {% endif %}
+ no shutdown
+!
+{% endfor %}
+{% for svi in dev.svis | default([]) %}
+interface Vlan{{ svi.vlan }}
+ ip address {{ svi.address | cvp_ios_address }}
+ no shutdown
+!
+{% endfor %}
+{% if dev | cvp_routes %}
+ip routing
+{% endif %}
+{% if gw %}
+ip default-gateway {{ gw }}
+{% endif %}
+end

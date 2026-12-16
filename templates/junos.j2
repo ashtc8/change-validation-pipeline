@@ -1,0 +1,31 @@
+#jinja2: lstrip_blocks: True, trim_blocks: True
+{% set names = intent | cvp_vlan_names %}
+{% set gw = intent | cvp_default_gateway(dev) %}
+set system host-name {{ dev.name }}
+{% for vlan in intent | cvp_device_vlans(dev) %}
+set vlans {{ vlan.name }} vlan-id {{ vlan.vid }}
+{% endfor %}
+{% for svi in dev.svis | default([]) %}
+set vlans {{ names[svi.vlan] }} l3-interface irb.{{ svi.vlan }}
+{% endfor %}
+{% for iface in dev.interfaces | default([]) | cvp_natural_sort %}
+set interfaces {{ iface.name }} description "{{ iface.description | default('') }}"
+  {% if iface.mode == 'access' %}
+set interfaces {{ iface.name }} unit 0 family ethernet-switching interface-mode access
+set interfaces {{ iface.name }} unit 0 family ethernet-switching vlan members {{ names[iface.vlan] }}
+  {% else %}
+    {% if iface.native_vlan is defined %}
+set interfaces {{ iface.name }} native-vlan-id {{ iface.native_vlan }}
+    {% endif %}
+set interfaces {{ iface.name }} unit 0 family ethernet-switching interface-mode trunk
+    {% for vid in iface | cvp_trunk_members %}
+set interfaces {{ iface.name }} unit 0 family ethernet-switching vlan members {{ names[vid] }}
+    {% endfor %}
+  {% endif %}
+{% endfor %}
+{% for svi in dev.svis | default([]) %}
+set interfaces irb unit {{ svi.vlan }} family inet address {{ svi.address }}
+{% endfor %}
+{% if gw %}
+set routing-options static route 0.0.0.0/0 next-hop {{ gw }}
+{% endif %}

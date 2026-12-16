@@ -1,0 +1,42 @@
+#jinja2: lstrip_blocks: True, trim_blocks: True
+{% set ports = (intent | cvp_twin_map)[dev.name] %}
+!RANCID-CONTENT-TYPE: arista
+! Containerlab twin of {{ dev.name }} ({{ dev.model }}), rendered from the same
+! intent as the hardware config. Port mapping: {% for name, n in ports.items() %}{{ name }}=Ethernet{{ n }}{{ ', ' if not loop.last }}{% endfor %}
+
+!
+hostname {{ dev.name }}
+!
+{% for vlan in intent | cvp_device_vlans(dev) %}
+vlan {{ vlan.vid }}
+   name {{ vlan.name }}
+!
+{% endfor %}
+{% for iface in dev.interfaces | default([]) | cvp_natural_sort %}
+interface Ethernet{{ ports[iface.name] }}
+   description {{ iface.name }} | {{ iface.description | default('') }}
+  {% if iface.mode == 'access' %}
+   switchport mode access
+   switchport access vlan {{ iface.vlan }}
+   spanning-tree portfast
+  {% else %}
+   switchport mode trunk
+    {% if iface.native_vlan is defined %}
+   switchport trunk native vlan {{ iface.native_vlan }}
+    {% endif %}
+   switchport trunk allowed vlan {{ iface | cvp_trunk_members | join(',') }}
+  {% endif %}
+   no shutdown
+!
+{% endfor %}
+{% for svi in dev.svis | default([]) %}
+interface Vlan{{ svi.vlan }}
+   ip address {{ svi.address }}
+   no shutdown
+!
+{% endfor %}
+{% if dev | cvp_routes %}
+ip routing
+!
+{% endif %}
+end
