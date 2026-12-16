@@ -1,0 +1,75 @@
+---
+# Test the configured twin: every VLAN exists and is forwarded where the intent
+# says, and every test host can reach its gateway and every other test host.
+# Results go to build/results/lab-verify.json for the change report.
+- name: Check VLANs and trunks on the twins
+  hosts: twins
+  gather_facts: false
+  vars:
+    build_dir: "{{ playbook_dir }}/../build"
+    ansible_connection: ansible.netcommon.network_cli
+    ansible_network_os: arista.eos.eos
+    ansible_user: admin
+    ansible_password: admin
+    ansible_become: true
+    ansible_become_method: enable
+  tasks:
+    - name: Load the test plan
+      ansible.builtin.include_vars:
+        file: "{{ build_dir }}/lab/plan.yml"
+        name: plan
+
+    - name: Read the VLAN table
+      arista.eos.eos_command:
+        commands:
+          - command: show vlan
+            output: json
+      register: vlan_out
+
+    - name: Compare it with the plan
+      ansible.builtin.set_fact:
+        twin_failures: "{{ vlan_out.stdout[0] | cvp_check_twin(plan.twins | selectattr('name', 'equalto', inventory_hostname) | first) }}"
+        twin_checks: "{{ (plan.twins | selectattr('name', 'equalto', inventory_hostname) | first) | cvp_count_twin_checks }}"
+
+- name: Ping across the twin and record the result
+  hosts: localhost
+  gather_facts: false
+  vars:
+    build_dir: "{{ playbook_dir }}/../build"
+  tasks:
+    - name: Load the test plan
+      ansible.builtin.include_vars:
+        file: "{{ build_dir }}/lab/plan.yml"
+        name: plan
+
+    - name: Ping
+      ansible.builtin.command: docker exec clab-cvp-{{ item.source }} ping -c 2 -W 2 {{ item.target }}
+      loop: "{{ plan.pings }}"
+      loop_control:
+        label: "{{ item.reason }}"
+      register: pings
+      retries: 3
+      delay: 5
+      until: pings.rc == 0
+      failed_when: false
+      changed_when: false
+
+    - name: Collect results
+      ansible.builtin.set_fact:
+        failures: >-
+          {{ groups['twins'] | map('extract', hostvars, 'twin_failures') | flatten
+             + (pings.results | rejectattr('rc', 'equalto', 0) | map(attribute='item.reason')
+                | map('regex_replace', '^', 'ping failed: ') | list) }}
+        checks: "{{ (groups['twins'] | map('extract', hostvars, 'twin_checks') | map('int') | sum) + (plan.pings | length) }}"
+
+    - name: Write build/results/lab-verify.json
+      ansible.builtin.copy:
+        content: "{{ {'passed': failures | length == 0, 'checks': checks | int, 'failures': failures} | to_nice_json }}\n"
+        dest: "{{ build_dir }}/results/lab-verify.json"
+        mode: "0644"
+
+    - name: Twin test result
+      ansible.builtin.assert:
+        that: failures | length == 0
+        success_msg: "All {{ checks }} lab checks passed"
+        fail_msg: "{{ failures | length }} lab checks failed: {{ failures | join('; ') }}"

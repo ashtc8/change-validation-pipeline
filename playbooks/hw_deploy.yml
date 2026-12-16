@@ -1,0 +1,88 @@
+---
+# Deploy approved configs to the real switches.
+#
+#   make deploy               dry run: shows the diff on each switch, changes nothing
+#   make deploy CONFIRM=yes   applies it
+#
+# Only the exact files recorded in build/approval.json (by `make approve`) are
+# deployed. Junos changes use commit confirmed, so the switch rolls back on its
+# own if the change cuts off management access.
+- name: Refuse anything that wasn't approved
+  hosts: localhost
+  gather_facts: false
+  vars:
+    build_dir: "{{ playbook_dir }}/../build"
+  tasks:
+    - name: Look for an approval
+      ansible.builtin.stat:
+        path: "{{ build_dir }}/approval.json"
+      register: approval_file
+
+    - name: Stop if nothing was approved
+      ansible.builtin.fail:
+        msg: "No approval in {{ build_dir }}. Run the gates and `make approve` first."
+      when: not approval_file.stat.exists
+
+    - name: Read the approval
+      ansible.builtin.set_fact:
+        approval: "{{ lookup('ansible.builtin.file', build_dir ~ '/approval.json') | from_json }}"
+
+    - name: Hash the configs about to be deployed
+      ansible.builtin.stat:
+        path: "{{ build_dir }}/hardware/{{ item }}.cfg"
+        checksum_algorithm: sha256
+      loop: "{{ groups['all'] | difference(['localhost']) }}"
+      register: current
+
+    - name: Every config must be exactly what was approved
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.item in approval.configs
+          - item.stat.checksum == approval.configs[item.item]
+        fail_msg: "{{ item.item }}.cfg isn't the config approved in change {{ approval.change_id }}. Re-run the gates and approve again."
+        quiet: true
+      loop: "{{ current.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+- name: Deploy to Junos switches
+  hosts: junos
+  gather_facts: false
+  serial: 1
+  vars:
+    build_dir: "{{ playbook_dir }}/../build"
+    ansible_connection: ansible.netcommon.netconf
+    ansible_network_os: junipernetworks.junos.junos
+    ansible_user: "{{ lookup('ansible.builtin.env', 'CVP_SWITCH_USER') }}"
+  tasks:
+    - name: Load the change with a 5-minute automatic rollback
+      junipernetworks.junos.junos_config:
+        src: "{{ build_dir }}/hardware/{{ inventory_hostname }}.cfg"
+        src_format: set
+        update: merge
+        confirm: 5
+        comment: "cvp change {{ hostvars['localhost'].approval.change_id }}"
+      register: loaded
+
+    - name: Confirm the commit now that the switch is still reachable
+      junipernetworks.junos.junos_config:
+        confirm_commit: true
+      when: loaded is changed and not ansible_check_mode
+
+- name: Deploy to IOS switches
+  hosts: ios
+  gather_facts: false
+  serial: 1
+  vars:
+    build_dir: "{{ playbook_dir }}/../build"
+    ansible_connection: ansible.netcommon.network_cli
+    ansible_network_os: cisco.ios.ios
+    ansible_user: "{{ lookup('ansible.builtin.env', 'CVP_SWITCH_USER') }}"
+    ansible_become: true
+    ansible_become_method: enable
+  tasks:
+    - name: Apply the change and save it
+      cisco.ios.ios_config:
+        src: "{{ build_dir }}/hardware/{{ inventory_hostname }}.cfg"
+        save_when: modified

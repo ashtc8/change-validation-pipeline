@@ -1,0 +1,28 @@
+---
+# Configure the Containerlab twin with the rendered cEOS configs.
+# Run after `make lab-up`; `make lab-test` runs this and then lab_verify.yml.
+- name: Configure the cEOS twins
+  hosts: twins
+  gather_facts: false
+  vars:
+    build_dir: "{{ playbook_dir }}/../build"
+    ansible_connection: ansible.netcommon.network_cli
+    ansible_network_os: arista.eos.eos
+    ansible_user: admin
+    ansible_password: admin
+    ansible_become: true
+    ansible_become_method: enable
+  tasks:
+    - name: Wait until EOS has finished booting
+      ansible.builtin.command: docker exec clab-cvp-{{ inventory_hostname }} Cli -p 15 -c "show version"
+      delegate_to: localhost
+      register: ready
+      retries: 40
+      delay: 10
+      until: ready.rc == 0
+      changed_when: false
+
+    - name: Apply the rendered config
+      arista.eos.eos_config:
+        src: "{{ build_dir }}/lab/configs/{{ inventory_hostname }}.cfg"
+        save_when: modified

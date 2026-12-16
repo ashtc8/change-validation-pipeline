@@ -1,0 +1,108 @@
+---
+# Render every config the pipeline needs from one intent file:
+#   build/hardware/   configs for the real switches (what Batfish checks)
+#   build/batfish/    Batfish snapshot: those configs plus the cabling
+#   build/lab/        cEOS configs, Containerlab topology and test plan for the twin
+#
+#   ansible-playbook playbooks/render.yml -e intent_file=examples/good-change.yml -e build_dir=build/good
+- name: Render configs from intent
+  hosts: localhost
+  gather_facts: false
+  vars:
+    intent_file: "{{ playbook_dir }}/../intent/lab.yml"
+    build_dir: "{{ playbook_dir }}/../build"
+    ceos_image: "{{ lookup('env', 'CEOS_IMAGE') | default('ceos:latest', true) }}"
+    host_image: ghcr.io/srl-labs/network-multitool:latest
+  tasks:
+    - name: Load and validate intent
+      ansible.builtin.set_fact:
+        intent: "{{ intent_file | cvp_load_intent }}"
+
+    - name: Work out the lab plan
+      ansible.builtin.set_fact:
+        plan: "{{ intent | cvp_lab_plan }}"
+
+    - name: Create output folders
+      ansible.builtin.file:
+        path: "{{ build_dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [hardware, batfish/configs, batfish/batfish, lab/configs]
+
+    - name: Render hardware configs
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/{{ dev.platform }}.j2"
+        dest: "{{ build_dir }}/hardware/{{ dev.name }}.cfg"
+        mode: "0644"
+      loop: "{{ intent.devices }}"
+      loop_control:
+        loop_var: dev
+        label: "{{ dev.name }} ({{ dev.platform }})"
+
+    - name: Add hardware configs to the Batfish snapshot
+      ansible.builtin.copy:
+        src: "{{ build_dir }}/hardware/{{ dev.name }}.cfg"
+        dest: "{{ build_dir }}/batfish/configs/{{ dev.name }}.cfg"
+        mode: "0644"
+      loop: "{{ intent.devices }}"
+      loop_control:
+        loop_var: dev
+        label: "{{ dev.name }}"
+
+    - name: Add cabling to the Batfish snapshot
+      ansible.builtin.copy:
+        content: "{{ intent | cvp_layer1 | to_nice_json }}\n"
+        dest: "{{ build_dir }}/batfish/batfish/layer1_topology.json"
+        mode: "0644"
+
+    - name: Write the hardware inventory
+      ansible.builtin.copy:
+        content: |
+          # Generated from {{ intent_file | basename }}: each switch is reached on its MGMT SVI.
+          all:
+            children:
+          {% for platform in intent.devices | map(attribute='platform') | unique %}
+              {{ platform }}:
+                hosts:
+          {% for dev in intent.devices | selectattr('platform', 'equalto', platform) %}
+                  {{ dev.name }}:
+                    ansible_host: {{ intent | cvp_mgmt_address(dev) }}
+          {% endfor %}
+          {% endfor %}
+        dest: "{{ build_dir }}/hardware/inventory.yml"
+        mode: "0644"
+
+    - name: Render cEOS twin configs
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/eos.j2"
+        dest: "{{ build_dir }}/lab/configs/{{ dev.name }}.cfg"
+        mode: "0644"
+      loop: "{{ intent.devices }}"
+      loop_control:
+        loop_var: dev
+        label: "{{ dev.name }}"
+
+    - name: Render the Containerlab topology
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/clab_topology.yml.j2"
+        dest: "{{ build_dir }}/lab/topology.clab.yml"
+        mode: "0644"
+
+    - name: Write the lab test plan and inventory
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ build_dir }}/lab/{{ item.file }}"
+        mode: "0644"
+      loop:
+        - file: plan.yml
+          content: "{{ plan | to_nice_yaml(indent=2, sort_keys=false) }}"
+        - file: inventory.yml
+          content: |
+            twins:
+              hosts:
+            {% for twin in plan.twins %}
+                {{ twin.name }}:
+                  ansible_host: {{ twin.mgmt_ip }}
+            {% endfor %}
+      loop_control:
+        label: "{{ item.file }}"
